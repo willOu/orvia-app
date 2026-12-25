@@ -39,16 +39,19 @@ function maybeShowWeeklyReport() {
     periodEnd = new Date(now); periodEnd.setHours(23,59,59,999);
   }
   const sessions = state.sessions.filter(s => { const d = new Date(s.start); return d >= periodStart && d <= periodEnd; });
+  // Congés et fériés comptés comme travail effectif : inclus dans le total, comme sur l'accueil.
+  const congesMs = getHistorySessions().filter(s => s.virtual && s.start >= periodStart.getTime() && s.start <= periodEnd.getTime()).reduce((a, s) => a + s.net, 0);
   if (sessions.length === 0) return;
-  const totalMs = sessions.reduce((a,s) => a+s.net, 0);
+  const workedMs = sessions.reduce((a,s) => a+s.net, 0);
+  const totalMs = workedMs + congesMs;
   const totalH = Math.floor(totalMs/3600000);
   const totalM = Math.floor((totalMs%3600000)/60000);
   const joursActifs = new Set(sessions.map(s=>tsToKey(s.start))).size;
-  const goalMs = objectifs.semaine || 35*3600000;
-  const pct = Math.min(100, Math.round(totalMs/goalMs*100));
+  const goalMs = getWeekGoalForMonday(getMondayOf(periodStart));
+  const pct = goalMs > 0 ? Math.min(100, Math.round(totalMs/goalMs*100)) : 100;
   const emoji = pct>=100 ? '🎉' : pct>=75 ? '👍' : '💪';
   const capCfg = getWeeklyLegalCapConfig();
-  const capExceeded = capCfg.enabled && totalMs >= capCfg.capHours*3600000;
+  const capExceeded = capCfg.enabled && workedMs >= capCfg.capHours*3600000;
   const dailyRules = getDailyRules();
   const overCapDays = dailyRules.daily ? [...new Set(sessions.map(s=>s.date))].filter(d => dayTotal(d) >= 10*3600000) : [];
   const restViol = dailyRules.rest ? restViolations().filter(v => v.b.start >= periodStart.getTime() && v.b.start <= periodEnd.getTime()) : [];
@@ -62,11 +65,11 @@ function maybeShowWeeklyReport() {
   const modal = document.createElement('div');
   modal.className = 'modal-overlay';
   modal.id = 'weeklyReportModal';
-  modal.innerHTML = `<div class="modal-box"><div class="modal-title">${emoji} Bilan ${now.getDay()===1?'de la semaine dernière':'de la semaine'}</div><div style="font-size:13px;color:var(--muted);margin-bottom:16px;">Du ${periodStart.toLocaleDateString('fr-FR',{day:'2-digit',month:'long'})} au ${periodEnd.toLocaleDateString('fr-FR',{day:'2-digit',month:'long'})}</div><div class="objectif-card"><div class="objectif-header"><span class="objectif-label">Total</span><span class="objectif-values" style="color:var(--${pct>=100?'green':'accent'})">${totalH}h${String(totalM).padStart(2,'0')} / ${Math.floor(goalMs/3600000)}h</span></div><div class="objectif-bar-bg"><div class="objectif-bar-fill ${pct>=100?'done':'progress'}" style="width:${pct}%"></div></div></div><div style="font-size:13px;color:var(--muted);margin-top:12px;">${joursActifs} jour${joursActifs>1?'s':''} travaillé${joursActifs>1?'s':''} · ${sessions.length} session${sessions.length>1?'s':''} · pause moy. ${fmtHM(avgPauseMs)}</div>${alertsHtml}<div class="modal-actions"><button class="modal-btn-save" onclick="document.getElementById('weeklyReportModal').remove()">Fermer</button></div></div>`;
+  modal.innerHTML = `<div class="modal-box"><div class="modal-title">${emoji} Bilan ${now.getDay()===1?'de la semaine dernière':'de la semaine'}</div><div style="font-size:13px;color:var(--muted);margin-bottom:16px;">Du ${periodStart.toLocaleDateString('fr-FR',{day:'2-digit',month:'long'})} au ${periodEnd.toLocaleDateString('fr-FR',{day:'2-digit',month:'long'})}</div><div class="objectif-card"><div class="objectif-header"><span class="objectif-label">Total</span><span class="objectif-values" style="color:var(--${pct>=100?'green':'accent'})">${totalH}h${String(totalM).padStart(2,'0')} / ${Math.floor(goalMs/3600000)}h${goalMs%3600000 ? String(Math.floor((goalMs%3600000)/60000)).padStart(2,'0') : ''}</span></div><div class="objectif-bar-bg"><div class="objectif-bar-fill ${pct>=100?'done':'progress'}" style="width:${pct}%"></div></div></div><div style="font-size:13px;color:var(--muted);margin-top:12px;">${joursActifs} jour${joursActifs>1?'s':''} travaillé${joursActifs>1?'s':''} · ${sessions.length} session${sessions.length>1?'s':''} · pause moy. ${fmtHM(avgPauseMs)}${congesMs ? ` · dont ${fmtHM(congesMs)} de congés/fériés comptés` : ''}</div>${alertsHtml}<div class="modal-actions"><button class="modal-btn-save" onclick="document.getElementById('weeklyReportModal').remove()">Fermer</button></div></div>`;
   document.body.appendChild(modal);
 }
 
-const APP_VERSION = '2.12.2';
+const APP_VERSION = '2.12.3';
 
 
 // ── STORAGE ──
@@ -81,7 +84,21 @@ const APP_VERSION = '2.12.2';
   } catch (e) {}
 })();
 
+// Écrit les sessions. Si la mémoire de l'appareil est pleine, on libère les points de
+// restauration (copies locales) avant de réessayer, pour ne jamais perdre une session.
 function save() {
+  try { writeSessions(); return; } catch (e) {}
+  for (const keep of [5, 1, 0]) {
+    try {
+      saveVersionHistory(getVersionHistory().slice(0, keep));
+      writeSessions();
+      return;
+    } catch (e) {}
+  }
+  showToast('⚠️ Mémoire pleine : exporte une sauvegarde');
+}
+
+function writeSessions() {
   localStorage.setItem('timetracker_sessions', JSON.stringify(state.sessions));
   localStorage.setItem('timetracker_current', JSON.stringify({
     status: state.status,

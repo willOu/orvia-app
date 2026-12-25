@@ -51,7 +51,7 @@ function finJourneeTsFor(startTs, time) {
 function checkEndOfDay() {
   const c = getFinJourneeConfig();
   if (!c.enabled || state.status === 'idle' || !state.startTs) return;
-  if (c.handledFor === state.startTs) return;
+  if (c.handledFor === state.startTs || forgottenSessionModalOpen() || forgottenSessionKept()) return;
   const now = Date.now();
   let endTs = finJourneeTsFor(state.startTs, c.time);
   if (Number.isNaN(endTs)) return;
@@ -73,7 +73,7 @@ let _dayEdit = null;
 
 function openDayEditor(dateKey) {
   const list = state.sessions.filter(s => s.date === dateKey).sort((a, b) => a.start - b.start);
-  if (!list.length) return;
+  if (!list.length) { showToast('Congé ou férié : à modifier dans l\'onglet Congés'); return; }
   _dayEdit = {
     dateKey,
     iso: tsToDateInput(list[0].start),
@@ -91,7 +91,12 @@ function closeDayEditor() {
   document.getElementById('dayEditModal').style.display = 'none';
   _dayEdit = null;
 }
+// Ligne laissée telle quelle : on garde les horaires exacts (secondes comprises).
+function dayEditUntouched(r) {
+  return !!r.o && r.o.start === r.start && r.o.end === r.end && Number(r.pause) === r.o.pause;
+}
 function dayEditRowNet(r) {
+  if (dayEditUntouched(r)) return r.ref.net;
   const a = combineDateTimeToTs(_dayEdit.iso, r.start);
   let b = combineDateTimeToTs(_dayEdit.iso, r.end);
   if (Number.isNaN(a) || Number.isNaN(b)) return null;
@@ -145,6 +150,7 @@ function saveDayEditor() {
   const planned = [];
   for (const r of _dayEdit.rows) {
     if (r.del) continue;
+    if (dayEditUntouched(r)) { planned.push({ r, a: r.ref.start, b: r.ref.end, same: true }); continue; }
     let a = combineDateTimeToTs(_dayEdit.iso, r.start);
     let b = combineDateTimeToTs(_dayEdit.iso, r.end);
     if (Number.isNaN(a) || Number.isNaN(b)) return fail('Heure invalide.');
@@ -168,7 +174,8 @@ function saveDayEditor() {
   // application
   const removed = _dayEdit.rows.filter(r => r.del && r.ref).map(r => r.ref);
   if (removed.length) state.sessions = state.sessions.filter(s => !removed.includes(s));
-  planned.forEach(({ r, a, b, pauseMs }) => {
+  planned.forEach(({ r, a, b, pauseMs, same }) => {
+    if (same) return;
     if (r.ref) {
       r.ref.start = a; r.ref.end = b; r.ref.pauseMs = pauseMs; r.ref.net = Math.max(0, (b - a) - pauseMs); r.ref.date = tsToKey(a);
     } else {
@@ -212,12 +219,12 @@ function simulateConge() {
   let ok = true;
   const isCustom = customCongeTypes.some(t => t.id === type);
   if (!isCustom) {
-    const year = Number(start.slice(0, 4));
+    const year = congeYearOf(type, start);
     const taken = getCongesTakenForYear(type, year);
     const quota = getEffectiveQuotaForYear(type, year);
     const after = quota - taken - days;
     if (after < 0) { ok = false; rows.push(row('⛔', `Quota dépassé : il te reste ${Math.max(0, quota - taken)} j, il en faudrait ${days}.`, 'bad')); }
-    else rows.push(row('🧮', `Solde ${getCongeTypeLabel(type)} ${year} : <b>${quota - taken} j</b> → <b>${after} j</b> après ce congé.`));
+    else rows.push(row('🧮', `Solde ${getCongeTypeLabel(type)} (${congeYearLabel(type, year)}) : <b>${quota - taken} j</b> → <b>${after} j</b> après ce congé.`));
   }
   const clash = state.conges.find(c => c.start <= end && c.end >= start);
   if (clash) { ok = false; rows.push(row('⛔', `Chevauche un congé déjà posé (${getCongeTypeLabel(clash.type)} du ${clash.start} au ${clash.end}).`, 'bad')); }
@@ -233,10 +240,10 @@ function simulateConge() {
     if (dBonus > 0) rows.push(row('🎁', `Fractionnement : ce congé te donnerait <b>+${dBonus} jour${dBonus > 1 ? 's' : ''}</b> supplémentaire${dBonus > 1 ? 's' : ''} (estimation CIBTP).`));
     else if (after.outsidePeriod > before.outsidePeriod && !after.continuous) rows.push(row('ℹ️', 'Fractionnement : il faut aussi 12 jours ouvrables continus pris avant le 1er novembre pour ouvrir ce droit.', 'warn'));
     else if (after.outsidePeriod > before.outsidePeriod) rows.push(row('ℹ️', `Fractionnement : ${after.relevantOutside} j pris hors période (1er nov.–30 avr.) hors 5e semaine ; il en faut au moins 3 pour gagner 1 jour.`));
-    const dl = getBTPDeadlines(cfg);
-    const year = Number(start.slice(0, 4));
-    const left = Math.max(0, getEffectiveQuotaForYear('cp', year) - getCongesTakenForYear('cp', year) - days);
-    if (left > 0 && start <= dl.cinquiemeSemaineEnd) rows.push(row('🏗️', `Il te resterait <b>${left} j</b> de CP à poser avant le ${fmtDateFR(dl.cinquiemeSemaineEnd)} (échéance de la 5e semaine, ${cfg.statut === 'ouvrier' ? 'ouvrier' : 'ETAM/cadre'}).`, left > 6 ? 'warn' : ''));
+    // Échéance de la période de prise à laquelle appartient ce congé.
+    const fifthEnd = `${py + 1}-${cfg.statut === 'ouvrier' ? '03-31' : '04-30'}`;
+    const left = Math.max(0, getEffectiveQuotaForYear('cp', py) - getCongesTakenForYear('cp', py) - days);
+    if (left > 0 && start <= fifthEnd) rows.push(row('🏗️', `Il te resterait <b>${left} j</b> de CP à poser avant le ${fmtDateFR(fifthEnd)} (échéance de la 5e semaine, ${cfg.statut === 'ouvrier' ? 'ouvrier' : 'ETAM/cadre'}).`, left > 6 ? 'warn' : ''));
   }
   out.innerHTML = rows.join('') + (ok
     ? `<button class="btn-add-conge" style="margin-top:10px" onclick="simPoser()">Poser ce congé</button>`
@@ -276,7 +283,7 @@ function updateRing() {
     if (state.status === 'paused' && state.pauseStart) pause += now.getTime() - state.pauseStart;
     done += Math.max(0, now.getTime() - state.startTs - pause);
   }
-  const goal = getGoalForDow(now.getDay());
+  const goal = getDayGoal(now);
   const pct = goal > 0 ? done / goal : 0;
   const R = 112, C = 2 * Math.PI * R;
   prog.style.strokeDashoffset = (C * (1 - Math.min(1, pct))).toFixed(1);
@@ -284,7 +291,7 @@ function updateRing() {
   if (sub) {
     sub.textContent = goal > 0
       ? (pct >= 1 ? 'objectif atteint 🎉' : `${fmtHM(done)} sur ${fmtHM(goal)} · ${Math.round(pct * 100)} %`)
-      : (done > 0 ? fmtHM(done) + ' aujourd\'hui' : '');
+      : (done > 0 ? fmtHM(done) + ' aujourd\'hui' : (getHolidayLabel(toLocalISO(now)) || (isDateOnConge(toLocalISO(now)) ? 'en congé' : '')));
   }
 }
 (function hookRing() {
@@ -434,7 +441,8 @@ function renderYearStats() {
   const nav = document.getElementById('ysNav'); if (nav) nav.style.display = _ys.mode === 'cal' ? '' : 'none';
   const { start, end, months } = ysRange();
   document.getElementById('ysTitle').textContent = _ys.mode === 'cal' ? String(_ys.year) : '12 derniers mois';
-  const sessions = state.sessions.filter(s => s.start >= start.getTime() && s.start < end.getTime());
+  // Congés et fériés comptés comme travail effectif inclus, comme dans l'historique.
+  const sessions = getHistorySessions().filter(s => s.start >= start.getTime() && s.start < end.getTime());
   const body = document.getElementById('ysBody');
   if (!sessions.length) { body.innerHTML = '<div class="empty"><div class="emoji">📊</div>Aucune session sur cette période</div>'; return; }
 
@@ -462,7 +470,7 @@ function renderYearStats() {
 
   const card = (k, v, sub, hl) => `<div class="settings-card ys-card${hl ? ' hl' : ''}"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${sub || ''}</div></div>`;
   const cards = `<div class="ys-grid">
-    ${card('Total', ysHours(total), days + ' jour' + (days > 1 ? 's' : '') + ' travaillé' + (days > 1 ? 's' : ''), true)}
+    ${card('Total', ysHours(total), days + ' jour' + (days > 1 ? 's' : '') + ' compté' + (days > 1 ? 's' : ''), true)}
     ${card('Moyenne / semaine', ysHours(avgWeek), weeksArr.length + ' semaine' + (weeksArr.length > 1 ? 's' : '') + ' avec activité')}
     ${card('Mois le plus chargé', YS_MONTHS_LONG[bm.getMonth()].replace(/^./, c => c.toUpperCase()), ysHours(byMonth[bestMonthIdx]) + (_ys.mode === 'roll' ? ' · ' + bm.getFullYear() : ''))}
     ${card('Journée moyenne', ysHours(avgDay), 'sur les jours travaillés')}
@@ -563,7 +571,9 @@ function renderPonts() {
 
   // soldes
   const qR = getEffectiveQuotaForYear('rtt', year), tR = getCongesTakenForYear('rtt', year);
-  const qC = getEffectiveQuotaForYear('cp', year), tC = getCongesTakenForYear('cp', year);
+  const cpY = congeYearOf('cp', today.slice(0, 4) === String(year) ? today : `${year}-01-01`);
+  const cpLbl = isBTPYear('cp') ? ` (${congeYearLabel('cp', cpY)})` : '';
+  const qC = getEffectiveQuotaForYear('cp', cpY), tC = getCongesTakenForYear('cp', cpY);
   const leftR = Math.max(0, qR - tR), leftC = Math.max(0, qC - tC);
 
   // ponts à venir, triés par rendement
@@ -573,9 +583,9 @@ function renderPonts() {
   let summary = '';
   if (best.length) {
     const top = best[0];
-    summary = `<div class="settings-card pt-summary">💡 <b>${best.length} pont${best.length > 1 ? 's' : ''} encore possible${best.length > 1 ? 's' : ''}</b> en ${year}, pour ${totalCostR} jour${totalCostR > 1 ? 's' : ''} posé${totalCostR > 1 ? 's' : ''} au total.<br>Le plus rentable : <b>${PT_FMT(top.a)}</b> → ${top.total} jours de repos pour ${top.len} posé${top.len > 1 ? 's' : ''}.<br><span style="color:var(--muted)">Soldes ${year} : RTT ${leftR} j · CP ${leftC} j${cpOuv ? ' (jours ouvrables)' : ''}.</span></div>`;
+    summary = `<div class="settings-card pt-summary">💡 <b>${best.length} pont${best.length > 1 ? 's' : ''} encore possible${best.length > 1 ? 's' : ''}</b> en ${year}, pour ${totalCostR} jour${totalCostR > 1 ? 's' : ''} posé${totalCostR > 1 ? 's' : ''} au total.<br>Le plus rentable : <b>${PT_FMT(top.a)}</b> → ${top.total} jours de repos pour ${top.len} posé${top.len > 1 ? 's' : ''}.<br><span style="color:var(--muted)">Soldes ${year} : RTT ${leftR} j · CP ${leftC} j${cpOuv ? ' ouvrables' : ''}${cpLbl}.</span></div>`;
   } else {
-    summary = `<div class="settings-card pt-summary">Aucun pont restant à poser en ${year}.<br><span style="color:var(--muted)">Soldes ${year} : RTT ${leftR} j · CP ${leftC} j.</span></div>`;
+    summary = `<div class="settings-card pt-summary">Aucun pont restant à poser en ${year}.<br><span style="color:var(--muted)">Soldes ${year} : RTT ${leftR} j · CP ${leftC} j${cpLbl}.</span></div>`;
   }
 
   // vue de l'année
@@ -614,7 +624,11 @@ function renderPonts() {
         tip = `👉 ${p.costWork} jour${p.costWork > 1 ? 's' : ''} à poser, en RTT ou en CP.`;
       }
     }
-    const btn = !past && !posed ? `<button onclick="pontsPoser('${isoA}','${isoL}','${(cpOuv && p.costOuv > p.costWork && leftR >= p.costWork) || !cpOuv ? 'rtt' : 'cp'}')">Simuler ce pont</button>` : '';
+    const poseType = (cpOuv && p.costOuv > p.costWork && leftR >= p.costWork) || !cpOuv ? 'rtt' : 'cp';
+    // En CP jours ouvrables, le congé court jusqu'à la veille de la reprise (samedi compris).
+    let endD = new Date(p.last);
+    if (poseType === 'cp' && cpOuv) for (let x = ptAdd(p.last, 1); x <= p.blockEnd && !ptCongeOn(ptISO(x)); x = ptAdd(x, 1)) if (x.getDay() === 6 && !isDateHoliday(ptISO(x))) endD = new Date(x);
+    const btn = !past && !posed ? `<button onclick="pontsPoser('${isoA}','${ptISO(endD)}','${poseType}')">Simuler ce pont</button>` : '';
     return `<div class="settings-card pt-item${past || posed ? ' done' : ''}">
       <div class="t"><b>${holNames || 'Pont'}</b><span class="ratio">${p.total} j de repos · ${p.len} posé${p.len > 1 ? 's' : ''}</span></div>
       <div class="d">Poser ${range} · repos du ${PT_FMT(p.blockStart)} au ${PT_FMT(p.blockEnd)}${posed ? ' · <b>déjà posé ✓</b>' : past ? ' · passé' : ''}</div>

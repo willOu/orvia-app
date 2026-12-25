@@ -3,7 +3,8 @@ function getWeekSessions() {
   const now = new Date();
   const day = now.getDay() || 7;
   const monday = new Date(now); monday.setDate(now.getDate() - day + 1); monday.setHours(0,0,0,0);
-  return state.sessions.filter(s => new Date(s.start) >= monday);
+  const end = new Date(monday); end.setDate(monday.getDate() + 7);
+  return state.sessions.filter(s => s.start >= monday.getTime() && s.start < end.getTime());
 }
 
 
@@ -134,7 +135,7 @@ function exportPDF() {
       const thu = new Date(mon); thu.setDate(mon.getDate() + 3);
       const year = thu.getFullYear();
       const jan1 = new Date(year, 0, 1);
-      const w = Math.ceil(((thu - jan1) / 86400000 + jan1.getDay() + 1) / 7);
+      const w = Math.floor(Math.round((thu - jan1) / 86400000) / 7) + 1;
       return { key: `${year}-S${String(w).padStart(2,'0')}`, week: w, year };
     }
 
@@ -581,15 +582,16 @@ function exportCSV() {
   }
 
   function copyWeekSummary() {
-  const ws = getWeekSessions();
+  const monTs = getMondayOf(new Date()).getTime();
+  const ws = getHistorySessions().filter(s => s.start >= monTs && s.start < monTs + 8 * 86400000 && getMondayOf(new Date(s.start)).getTime() === monTs);
   if (!ws.length) { showToast('Aucune session cette semaine'); return; }
   const byDate = {};
   ws.forEach(s => { if (!byDate[s.date]) byDate[s.date] = []; byDate[s.date].push(s); });
   let text = '📋 Heures de la semaine\n\n';
-  Object.keys(byDate).sort().forEach(date => {
+  Object.keys(byDate).sort((a, b) => byDate[a][0].start - byDate[b][0].start).forEach(date => {
     const total = byDate[date].reduce((a,s) => a+s.net, 0);
     text += `${date} : ${fmtHM(total)}\n`;
-    byDate[date].forEach(s => { text += `  • ${fmtTime(s.start)}→${fmtTime(s.end)} — ${s.note}\n`; });
+    byDate[date].forEach(s => { text += s.virtual ? `  • ${s.ferie ? 'Jour férié' : getCongeTypeLabel(s.congeType)}\n` : `  • ${fmtTime(s.start)}→${fmtTime(s.end)} — ${s.note}\n`; });
   });
   const total = ws.reduce((a,s) => a+s.net, 0);
   text += `\nTotal semaine : ${fmtHM(total)}`;

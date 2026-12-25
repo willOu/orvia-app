@@ -266,16 +266,6 @@ const THEME_PALETTES = [
 // la date à laquelle l'objectif mensuel (jour × jours ouvrés) sera atteint.
 // ══════════════════════════════════════════════════════════
 
-function getMonthGoalMs(year, month) {
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  let goal = 0;
-  for (let d = 1; d <= daysInMonth; d++) {
-    const dow = new Date(year, month, d).getDay();
-    goal += (objectifs.parJour && typeof objectifs.parJour[dow] !== 'undefined') ? objectifs.parJour[dow] : objectifs.jour;
-  }
-  return goal;
-}
-
 function getMonthProgressForecast() {
   const now = new Date();
   const year = now.getFullYear();
@@ -285,7 +275,7 @@ function getMonthProgressForecast() {
   const todayNum = now.getDate();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
 
-  const doneMs = state.sessions
+  const doneMs = getHistorySessions()
     .filter(s => s.start >= monthStart && s.start < monthEnd)
     .reduce((a, s) => a + (s.net || 0), 0);
 
@@ -297,7 +287,7 @@ function getMonthProgressForecast() {
     liveMs = Math.max(0, n - state.startTs - pause);
   }
   const totalDoneMs = doneMs + liveMs;
-  const goalMs = getMonthGoalMs(year, month);
+  const goalMs = getMonthGoal(year, month); // hors fériés, comme dans l'historique
 
   if (todayNum < 1 || totalDoneMs <= 0 || goalMs <= 0) {
     return { status: 'no-data', doneMs: totalDoneMs, goalMs, pct: 0 };

@@ -40,10 +40,14 @@ function markYesterdaySummaryShown() {
   localStorage.setItem('orvia_resume_veille_shown', '1');
 }
 
-function getYesterdayKey() {
+function getYesterdayDate() {
   const d = new Date();
   d.setDate(d.getDate() - 1);
-  return tsToKey(d.getTime());
+  return d;
+}
+
+function getYesterdayKey() {
+  return tsToKey(getYesterdayDate().getTime());
 }
 
 function computeYesterdaySummaryData() {
@@ -51,12 +55,11 @@ function computeYesterdaySummaryData() {
   const yesterdaySessions = state.sessions.filter(s => s.date === yesterday);
   const dayTotal = yesterdaySessions.reduce((a, s) => a + s.net, 0);
 
-  const dowYesterday = new Date(Date.now() - 86400000).getDay();
-  const jourGoal = (objectifs.parJour && typeof objectifs.parJour[dowYesterday] !== 'undefined') ? objectifs.parJour[dowYesterday] : objectifs.jour;
+  const jourGoal = getDayGoal(getYesterdayDate());
 
   let gainsInfo = null;
   if (remuneration.enabled && remuneration.tauxHoraire) {
-    const yesterdayStart = new Date(Date.now() - 86400000); yesterdayStart.setHours(0, 0, 0, 0);
+    const yesterdayStart = getYesterdayDate(); yesterdayStart.setHours(0, 0, 0, 0);
     const monday = getMondayOf(yesterdayStart);
     const weekBeforeMs = state.sessions
       .filter(s => s.start >= monday.getTime() && s.start < yesterdayStart.getTime())
@@ -119,10 +122,23 @@ function maybeShowYesterdaySummary() {
 }
 
 
+// Session que l'utilisateur a choisi de laisser tourner : on ne redemande plus.
+function forgottenSessionKept() {
+  return Number(localStorage.getItem('orvia_forgotten_kept')) === state.startTs;
+}
+function forgottenSessionModalOpen() {
+  const m = document.getElementById('forgottenSessionModal');
+  return !!m && m.style.display === 'flex';
+}
+
 function checkForgottenSession() {
   if (!inactivite.enabled) return;
   if (state.status === 'idle') return;
   if (!state.startTs) return;
+  // Le rappel de fin de journée passe en premier : il propose une heure plus juste.
+  if (typeof checkEndOfDay === 'function') checkEndOfDay();
+  // Fenêtre déjà ouverte (saisie en cours) ou déjà refusée : ne pas rouvrir.
+  if (forgottenSessionModalOpen() || forgottenSessionKept()) return;
   const elapsedMs = Date.now() - state.startTs;
   const seuilMs = inactivite.seuilHeures * 3600000;
   if (elapsedMs >= seuilMs) {
@@ -133,6 +149,10 @@ function checkForgottenSession() {
 function openForgottenSessionModal() {
   const modal = document.getElementById('forgottenSessionModal');
   if (!modal) return;
+  const introEl = document.getElementById('forgottenSessionIntro');
+  if (introEl) introEl.innerHTML = 'Ton chrono tourne depuis longtemps. Démarré à <strong id="forgottenSessionStart"></strong>, soit <strong id="forgottenSessionElapsed"></strong> écoulées.';
+  const forgErr = document.getElementById('forgottenSessionError');
+  if (forgErr) { forgErr.style.display = 'none'; forgErr.textContent = ''; }
   const startEl = document.getElementById('forgottenSessionStart');
   const elapsedEl = document.getElementById('forgottenSessionElapsed');
   if (startEl) startEl.textContent = fmtTime(state.startTs) + ' (' + tsToKey(state.startTs) + ')';
@@ -142,7 +162,7 @@ function openForgottenSessionModal() {
     const suggested = new Date(state.startTs);
     const dow = suggested.getDay();
     const jourGoalMs = (objectifs.parJour && typeof objectifs.parJour[dow] !== 'undefined') ? objectifs.parJour[dow] : objectifs.jour;
-    suggested.setTime(state.startTs + (jourGoalMs || 8 * 3600000));
+    suggested.setTime(state.startTs + (jourGoalMs || 8 * 3600000) + (state.totalPauseMs || 0));
     suggestedEndInput.value = tsToTimeInput(suggested.getTime());
   }
   modal.style.display = 'flex';
@@ -154,6 +174,7 @@ function closeForgottenSessionModal() {
 }
 
 function keepForgottenSessionRunning() {
+  localStorage.setItem('orvia_forgotten_kept', String(state.startTs));
   closeForgottenSessionModal();
   showToast('Session laissée en cours');
 }
@@ -173,9 +194,17 @@ function fixForgottenSessionEnd() {
     if (errEl) { errEl.textContent = 'Heure de fin invalide.'; errEl.style.display = 'block'; }
     return;
   }
+  if (endTs > Date.now()) {
+    if (errEl) { errEl.textContent = "L'heure de fin ne peut pas être dans le futur."; errEl.style.display = 'block'; }
+    return;
+  }
   stopTimer();
-  const pauseMs = state.totalPauseMs + ((state.status === 'paused' && state.pauseStart) ? (endTs - state.pauseStart) : 0);
   const { start: finalStart, end: finalEnd } = applyArrondiToSession(state.startTs, endTs);
+  // Une pause commencée après l'heure de fin choisie ne compte pas.
+  const lastPause = (state.status === 'paused' && state.pauseStart) ? Math.max(0, endTs - state.pauseStart) : 0;
+  const pauseMs = Math.min(state.totalPauseMs + lastPause, Math.max(0, finalEnd - finalStart));
+  const noteEl = document.getElementById('noteInput');
+  const userNote = noteEl ? noteEl.value.trim() : '';
   const net = Math.max(0, (finalEnd - finalStart) - pauseMs);
 
   state.sessions.push({
@@ -184,7 +213,7 @@ function fixForgottenSessionEnd() {
     end: finalEnd,
     pauseMs,
     net,
-    note: 'Session corrigée (oubli détecté)',
+    note: userNote || 'Session corrigée (oubli détecté)',
     startGeo: state.startGeo || null,
     endGeo: null,
     workMode: state.workMode || null,
@@ -197,6 +226,7 @@ function fixForgottenSessionEnd() {
   state.startGeo = null;
   state.workMode = null;
   localStorage.removeItem('orvia_note_en_cours');
+  if (noteEl) noteEl.value = '';
   document.getElementById('bigTime').textContent = '00:00:00';
   document.getElementById('bigTime').className = 'big-time';
   document.getElementById('elapsedLabel').textContent = 'Prêt à démarrer';
@@ -266,7 +296,8 @@ function calcTrancheGainForRange(cumulBeforeH, hoursH, taux, seuil1, seuil2, maj
   const tranche2H = Math.max(0, cumulAfterH - Math.max(cumulBeforeH, seuil2));
   const tranche2HClamped = Math.max(0, Math.min(tranche2H, hoursH - normalH - tranche1HClamped));
   const tauxT1 = taux * (1 + (maj1 || 0) / 100);
-  const tauxT2 = taux * (1 + (maj2 || 0) / 100);
+  // « Calcul au-delà du seuil 2 » désactivé : même règle que pour les gains de la semaine.
+  const tauxT2 = remuneration.remuSupEnabled === false ? 0 : taux * (1 + (maj2 || 0) / 100);
   return normalH * taux + tranche1HClamped * tauxT1 + tranche2HClamped * tauxT2;
 }
 
@@ -276,7 +307,8 @@ function calcGainsMois(year, month) {
   const monthStart = new Date(year, month, 1).getTime();
   const monthEnd = new Date(year, month + 1, 1).getTime();
 
-  const relevantSessions = state.sessions.filter(s => {
+  // Congés/fériés comptés comme travail effectif inclus, comme pour les gains de la semaine.
+  const relevantSessions = getHistorySessions().filter(s => {
     const mon = getMondayOf(new Date(s.start));
     const weekEnd = new Date(mon); weekEnd.setDate(mon.getDate() + 7);
     return weekEnd.getTime() > monthStart && mon.getTime() < monthEnd;
@@ -838,6 +870,8 @@ function checkReminderTrigger() {
 
   const hasSessionToday = state.sessions.some(s => s.date === today);
   const isActive = state.status !== 'idle';
+  // Férié, congé ou jour non travaillé : pas de rappel.
+  if (getDayGoal(now) <= 0 || isDateOnConge(toLocalISO(now))) return;
   if (hasSessionToday || isActive) {
     cfg.firedDate = today;
     saveReminderConfig(cfg);

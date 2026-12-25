@@ -6,7 +6,7 @@ function switchTab(name) {
   const tabEl = document.querySelectorAll('.tab')[tabs.indexOf(name)];
   if (tabEl) tabEl.classList.add('active');
   document.getElementById('page-' + name).classList.add('active');
-  if (name === 'today') renderObjectifs();
+  if (name === 'today') renderToday();
   if (name === 'history') { renderHistory(); renderTrendChart(); renderTrendInsights(); renderComparisonChart(); renderPauseStatsGrid(); renderMultiYearChart(); renderHeatmap(); }
   if (name === 'conges') renderConges();
   if (name === 'reglages') renderReglages();
@@ -24,14 +24,30 @@ function updateHeaderDate() {
   document.getElementById('headerDate').textContent =
     d.toLocaleDateString('fr-FR', {weekday:'long', day:'numeric', month:'long', year:'numeric'});
 }
+// Appli restée ouverte (ou en arrière-plan) après minuit : on repasse au jour courant.
+let _shownDay = null;
+function checkDayChange() {
+  const today = todayKey();
+  if (_shownDay === today) return;
+  const first = _shownDay === null;
+  _shownDay = today;
+  if (first) return;
+  updateHeaderDate();
+  renderToday();
+  if (document.getElementById('page-history').classList.contains('active')) renderHistory();
+  if (document.getElementById('page-conges').classList.contains('active')) renderConges();
+}
+
 function updateHeaderTime() {
   const d = new Date();
+  checkDayChange();
   document.getElementById('headerTime').textContent =
     d.toLocaleTimeString('fr-FR', {hour:'2-digit', minute:'2-digit', second:'2-digit'});
   // Garde le badge de l'icône à jour même sans session active (ex: après minuit)
   if (state.status === 'idle') {
     const today = todayKey();
-    const dayTotal = state.sessions.filter(s => s.date === today).reduce((a, s) => a + s.net, 0);
+    let dayTotal = state.sessions.filter(s => s.date === today).reduce((a, s) => a + s.net, 0);
+    if (isDateOnRTT(toLocalISO(d))) dayTotal += getGoalForDow(d.getDay());
     updateAppBadge(dayTotal);
   }
 }
@@ -59,8 +75,12 @@ function updateHeaderTime() {
   }
 
   function saveVersionHistory(list) {
+    // Plafonné à environ 1,5 Mo : les copies locales ne doivent pas remplir la mémoire.
+    list = list.slice();
     try {
-      localStorage.setItem(VERSION_HISTORY_KEY, JSON.stringify(list));
+      let json = JSON.stringify(list);
+      while (json.length > 1500000 && list.length > 1) { list.pop(); json = JSON.stringify(list); }
+      localStorage.setItem(VERSION_HISTORY_KEY, json);
     } catch (e) {}
   }
 
@@ -95,20 +115,10 @@ function updateHeaderTime() {
     if (!ok) return;
     createVersionSnapshot('Avant restauration automatique');
     const clean = sanitizeBackupData(snapshot.data);
-    state.sessions = clean.sessions;
-    state.conges = clean.conges;
-    state.quotas = clean.quotas;
-    objectifs = clean.objectifs;
-    applyCleanCongeTypes(clean);
-    save();
-    saveConges();
-    saveObjectifs();
-    renderToday();
-    renderHistory();
-    renderConges();
-    renderVersionHistory();
+    applyCleanBackup(clean);
     switchTab('today');
     showToast('Version restaurée');
+    reloadAfterRestore(clean);
   }
 
   function manualVersionSnapshot() {
@@ -143,7 +153,57 @@ function updateHeaderTime() {
   }
 
 function buildBackupData() {
-    return { version: APP_VERSION, sessions: state.sessions, conges: state.conges, quotas: state.quotas, objectifs: objectifs, primesHistory: primesHistory, tauxHoraireHistory: tauxHoraireHistory, customCongeTypes: customCongeTypes, congeLabels: CONGE_LABELS, savedAt: Date.now() };
+    return { version: APP_VERSION, sessions: state.sessions, conges: state.conges, quotas: state.quotas, objectifs: objectifs, primesHistory: primesHistory, tauxHoraireHistory: tauxHoraireHistory, customCongeTypes: customCongeTypes, congeLabels: CONGE_LABELS, settings: collectSettings(), savedAt: Date.now() };
+  }
+
+  // Réglages inclus dans la sauvegarde (taux horaire, mode BTP, récupérations, modèles…).
+  const BACKUP_SETTING_KEYS = ['orvia_remuneration', 'orvia_arrondi', 'orvia_recuperations', 'orvia_session_templates',
+    'orvia_btp_config', 'orvia_carryover_config', 'orvia_conge_expiry_config', 'orvia_cp_effectif', 'orvia_feries_effectif',
+    'orvia_daily_rules', 'orvia_weekly_cap_config', 'orvia_anomaly_thresholds', 'orvia_fin_journee', 'orvia_inactivite',
+    'orvia_reminder', 'orvia_pause_reminder', 'orvia_home_sections', 'orvia_haptics', 'orvia_theme', 'orvia_seasonal_theme',
+    'orvia_mode', 'orvia_compact_mode', 'orvia_school_zone', 'orvia_workmode_config', 'orvia_geofence_config',
+    'orvia_autobackup_settings', 'orvia_export_include_conges', 'orvia_tax_brackets', 'orvia_tax_parts',
+    'orvia_tax_sim_enabled', 'orvia_tax_threshold_alert_enabled', 'orvia_work_start_date', 'orvia_work_anniv_enabled'];
+
+  function collectSettings() {
+    const out = {};
+    BACKUP_SETTING_KEYS.forEach(k => { const v = localStorage.getItem(k); if (v !== null) out[k] = v; });
+    return out;
+  }
+
+  function normalizeSettings(o) {
+    if (!o || typeof o !== 'object') return null;
+    const out = {};
+    BACKUP_SETTING_KEYS.forEach(k => { if (typeof o[k] === 'string' && o[k].length < 200000) out[k] = o[k]; });
+    return Object.keys(out).length ? out : null;
+  }
+
+  // Applique des données de sauvegarde déjà vérifiées (import de fichier ou point de restauration).
+  function applyCleanBackup(clean) {
+    state.sessions = clean.sessions;
+    state.conges = clean.conges;
+    state.quotas = clean.quotas;
+    objectifs = clean.objectifs;
+    primesHistory = clean.primesHistory;
+    tauxHoraireHistory = clean.tauxHoraireHistory;
+    applyCleanCongeTypes(clean);
+    save();
+    saveConges();
+    saveObjectifs();
+    savePrimesHistory();
+    saveTauxHoraireHistory();
+    if (clean.settings) Object.keys(clean.settings).forEach(k => { try { localStorage.setItem(k, clean.settings[k]); } catch (e) {} });
+    renderToday();
+    renderHistory();
+    renderConges();
+    renderPrimesHistoList();
+    renderTauxHoraireHistoList();
+    renderVersionHistory();
+  }
+
+  // Les réglages sont lus au démarrage : on relance l'appli après les avoir restaurés.
+  function reloadAfterRestore(clean) {
+    if (clean.settings) setTimeout(() => window.location.reload(), 1200);
   }
 
   function performBackupDownload(filenameSuffix) {
@@ -197,6 +257,10 @@ async function shareOrDownloadBackup(suffix) {
   function exportBackup() {
     performBackupDownload();
     createVersionSnapshot('Export manuel');
+    setLastAutoBackupDate(toLocalISO(new Date()));
+    setPendingAutoBackupDate(null);
+    renderBackupSettings();
+    renderBackupDueBanner();
     showToast('Sauvegarde exportée');
   }
 
@@ -277,7 +341,9 @@ async function shareOrDownloadBackup(suffix) {
     const settings = getAutoBackupSettings();
     settings.enabled = !!enabled;
     saveAutoBackupSettings(settings);
+    if (!settings.enabled) setPendingAutoBackupDate(null);
     renderBackupSettings();
+    renderBackupDueBanner();
   }
 
   function setAutoBackupWeekday(weekday) {
@@ -493,6 +559,7 @@ function sanitizeBackupData(data) {
     objectifs: objectifsNorm,
     primesHistory: primesHist,
     tauxHoraireHistory: tauxHist,
+    settings: normalizeSettings(data.settings),
     droppedSessions: data.sessions.length - sessions.length,
     droppedConges: data.conges.length - conges.length
   };
@@ -516,24 +583,10 @@ function importBackup(event) {
         }
         const ok = confirm(msg);
         if (!ok) return;
-        state.sessions = clean.sessions;
-        state.conges = clean.conges;
-        state.quotas = clean.quotas;
-        objectifs = clean.objectifs;
-        primesHistory = clean.primesHistory;
-        tauxHoraireHistory = clean.tauxHoraireHistory;
-        applyCleanCongeTypes(clean);
-        save();
-        saveConges();
-        saveObjectifs();
-        savePrimesHistory();
-        saveTauxHoraireHistory();
-        renderToday();
-        renderHistory();
-        renderConges();
-        renderPrimesHistoList();
-        renderTauxHoraireHistoList();
+        createVersionSnapshot('Avant import');
+        applyCleanBackup(clean);
         switchTab('today');
+        reloadAfterRestore(clean);
         if (clean.droppedSessions || clean.droppedConges) {
           showToast(`Import partiel : ${clean.droppedSessions} session(s), ${clean.droppedConges} congé(s) ignoré(s)`);
         } else {
@@ -610,7 +663,7 @@ setInterval(checkReminderTrigger, 60000);
 checkReminderTrigger();
 setInterval(checkForgottenSession, 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkForgottenSession(); } });
-checkForgottenSession();
+setTimeout(checkForgottenSession, 1600); // après le chargement complet (js/11)
 checkAutoBackup();
 initCompactMode();
 checkWorkAnniversary();

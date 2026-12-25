@@ -185,6 +185,19 @@ function saveEditTimeModal() {
   const endStr = document.getElementById('editTimeEnd').value;
   const errEl = document.getElementById('editTimeError');
 
+  // Seul le commentaire a changé : on ne touche pas aux durées (secondes comprises).
+  const pauseInput = document.getElementById('editTimePause');
+  if (dateStr === tsToDateInput(s.start) && startStr === tsToTimeInput(s.start) && endStr === tsToTimeInput(s.end)
+    && (!pauseInput || Number(pauseInput.value) === Math.round((s.pauseMs || 0) / 60000))) {
+    s.note = document.getElementById('editTimeNote').value.trim();
+    save();
+    closeEditTimeModal();
+    renderToday();
+    renderHistory();
+    showToast('Commentaire mis à jour ✓');
+    return;
+  }
+
   let newStart = combineDateTimeToTs(dateStr, startStr);
   let newEnd = combineDateTimeToTs(dateStr, endStr);
 
@@ -284,8 +297,13 @@ function saveEditCurrentPauseModal() {
   if (state.status === 'paused' && state.pauseStart) {
     // La pause active en cours est incluse dans la nouvelle valeur totale :
     // on repart d'un nouveau pauseStart pour que le calcul en direct reste cohérent.
-    state.totalPauseMs = requestedPauseMs - (Date.now() - state.pauseStart);
-    if (state.totalPauseMs < 0) state.totalPauseMs = 0;
+    const now = Date.now();
+    if (requestedPauseMs >= now - state.pauseStart) {
+      state.totalPauseMs = requestedPauseMs - (now - state.pauseStart);
+    } else {
+      state.totalPauseMs = 0;
+      state.pauseStart = now - requestedPauseMs;
+    }
   } else {
     state.totalPauseMs = requestedPauseMs;
   }
@@ -577,8 +595,9 @@ function getMonthComparison() {
   const cutoffDay = Math.min(day, daysInPrevMonth);
   const prevMonthCutoff = new Date(prevMonthRef.getFullYear(), prevMonthRef.getMonth(), cutoffDay, 23, 59, 59, 999).getTime();
 
-  const thisMonthMs = state.sessions.filter(s => s.start >= thisMonthStart && s.start <= now.getTime()).reduce((a, s) => a + s.net, 0);
-  const prevMonthMs = state.sessions.filter(s => s.start >= prevMonthStart && s.start <= prevMonthCutoff).reduce((a, s) => a + s.net, 0);
+  const all = getHistorySessions(); // congés comptés inclus, comme le reste de l'historique
+  const thisMonthMs = all.filter(s => s.start >= thisMonthStart && s.start <= now.getTime()).reduce((a, s) => a + s.net, 0);
+  const prevMonthMs = all.filter(s => s.start >= prevMonthStart && s.start <= prevMonthCutoff).reduce((a, s) => a + s.net, 0);
 
   return { thisMonthMs, prevMonthMs, diffMs: thisMonthMs - prevMonthMs, cutoffDay, day };
 }

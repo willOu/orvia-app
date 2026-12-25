@@ -165,7 +165,7 @@ function getDailyRules(){try{const x=JSON.parse(localStorage.getItem('orvia_dail
 function saveDailyRules(){const x={daily:document.getElementById('dailyCapEnabled')?.checked,rest:document.getElementById('restRuleEnabled')?.checked};localStorage.setItem('orvia_daily_rules',JSON.stringify(x));renderToday();}
 function dayTotal(date){return state.sessions.filter(s=>s.date===date).reduce((a,s)=>a+s.net,0)}
 function restViolations(){const ss=[...state.sessions].sort((a,b)=>a.start-b.start), out=[];for(let i=1;i<ss.length;i++){const gap=ss[i].start-ss[i-1].end;if(gap>=0&&gap<11*3600000&&tsToKey(ss[i].start)!==tsToKey(ss[i-1].start))out.push({gap,a:ss[i-1],b:ss[i]})}return out}
-function renderDailyCompliance(){const el=document.getElementById('dailyComplianceBanner');if(!el)return;const r=getDailyRules(), h=dayTotal(todayKey())/3600000, v=restViolations().filter(x=>tsToKey(x.b.start)===todayKey());let msgs=[];if(r.daily&&h>=10)msgs.push(`⚠️ Plafond journalier dépassé : ${h.toFixed(1)}h / 10h`);else if(r.daily&&h>=9)msgs.push(`⏰ Plafond journalier proche : ${h.toFixed(1)}h / 10h`);if(r.rest&&v.length)msgs.push(`⚠️ Repos légal insuffisant : ${Math.floor(v[0].gap/3600000)}h${String(Math.floor(v[0].gap/60000)%60).padStart(2,'0')} entre deux journées (minimum 11h)`);el.style.display=msgs.length?'block':'none';el.innerHTML=msgs.map(x=>`<div style="background:rgba(245,158,11,.12);border:1px solid var(--orange);border-radius:12px;padding:10px 12px;margin-bottom:8px;font-size:12px;color:var(--orange);font-weight:700;">${x}</div>`).join('')}
+function renderDailyCompliance(){const el=document.getElementById('dailyComplianceBanner');if(!el)return;const r=getDailyRules(), h=(dayTotal(todayKey())+getLiveSessionMs())/3600000, v=restViolations().filter(x=>tsToKey(x.b.start)===todayKey());let msgs=[];if(r.daily&&h>=10)msgs.push(`⚠️ Plafond journalier dépassé : ${h.toFixed(1)}h / 10h`);else if(r.daily&&h>=9)msgs.push(`⏰ Plafond journalier proche : ${h.toFixed(1)}h / 10h`);if(r.rest&&v.length)msgs.push(`⚠️ Repos légal insuffisant : ${Math.floor(v[0].gap/3600000)}h${String(Math.floor(v[0].gap/60000)%60).padStart(2,'0')} entre deux journées (minimum 11h)`);el.style.display=msgs.length?'block':'none';el.innerHTML=msgs.map(x=>`<div style="background:rgba(245,158,11,.12);border:1px solid var(--orange);border-radius:12px;padding:10px 12px;margin-bottom:8px;font-size:12px;color:var(--orange);font-weight:700;">${x}</div>`).join('')}
 function computeBridgeSuggestions(){const now=new Date(),year=now.getFullYear(),out=[];for(let d=new Date(year,0,1);d.getFullYear()===year;d.setDate(d.getDate()+1)){const k=toLocalISO(d);if(!isDateHoliday(k))continue;const dow=d.getDay();if(dow===2||dow===4){const p=new Date(d);p.setDate(d.getDate()+(dow===2?-1:1));const pk=toLocalISO(p);if(!isDateHoliday(pk)&&p.getDay()!==0&&p.getDay()!==6)out.push({date:pk,label:getHolidayLabel(k)})}}return out.filter(x=>x.date>=toLocalISO(now)).slice(0,5)}
 
 // ══════════════════════════════════════════════════════════
@@ -278,7 +278,7 @@ function renderAdvancedBridgeSuggestions() {
   }).join('');
 }
 
-function getTemplates(){try{const a=JSON.parse(localStorage.getItem('orvia_session_templates'));return Array.isArray(a)?a:[]}catch(e){return []}}
+function getTemplates(){try{const a=JSON.parse(localStorage.getItem('orvia_session_templates')),h=/^\d{2}:\d{2}$/;return Array.isArray(a)?a.filter(t=>t&&Number.isFinite(t.id)&&h.test(t.start)&&h.test(t.end)&&Number.isFinite(t.pause)):[]}catch(e){return []}}
 function saveTemplates(a){localStorage.setItem('orvia_session_templates',JSON.stringify(a))}
 function addSessionTemplate(){const name=prompt('Nom du modèle (ex : Journée standard)');if(!name)return;const start=prompt('Heure de début (HH:MM)','09:00');const end=prompt('Heure de fin (HH:MM)','17:00');const pause=Number(prompt('Pause en minutes','60'));if(!/^\d{2}:\d{2}$/.test(start)||!/^\d{2}:\d{2}$/.test(end)||!Number.isFinite(pause))return showToast('Modèle invalide');const a=getTemplates();a.push({id:Date.now(),name:name.slice(0,40),start,end,pause:Math.max(0,pause)});saveTemplates(a);renderPlanningTools()}
 function applySessionTemplate(id){const t=getTemplates().find(x=>x.id===id);if(!t)return;openAddSessionModal();document.getElementById('addSessionStart').value=t.start;document.getElementById('addSessionEnd').value=t.end;document.getElementById('addSessionPause').value=t.pause;showToast(`Modèle « ${t.name} » appliqué`) }
@@ -403,13 +403,8 @@ function renderObjectifs() {
   const todaySessions = state.sessions.filter(s => s.date === today);
   let dayDone = todaySessions.reduce((a, s) => a + s.net, 0);
   // Ajouter la session en cours si running/paused
-  let liveMs = 0;
-  if (state.status !== 'idle' && state.startTs) {
-    const now = Date.now();
-    let pause = state.totalPauseMs;
-    if (state.status === 'paused' && state.pauseStart) pause += now - state.pauseStart;
-    liveMs = Math.max(0, now - state.startTs - pause);
-  }
+  const liveMs = getLiveSessionMs();
+  const workedToday = dayDone + liveMs;
   // RTT comptée comme temps de travail effectif : ajoute l'objectif du jour
   // au réalisé si aujourd'hui est un jour de RTT posé (aucune session requise).
   if (isDateOnRTT(todayISO)) dayDone += getGoalForDow(new Date().getDay());
@@ -420,17 +415,18 @@ function renderObjectifs() {
   let weekDone = weekSessions.reduce((a, s) => a + s.net, 0);
   const mondayThisWeek = getMondayOf(new Date());
   const weekEndThisWeek = new Date(mondayThisWeek); weekEndThisWeek.setDate(mondayThisWeek.getDate() + 7);
+  const weekWorked = weekDone + liveMs; // temps réellement travaillé (plafond légal)
   weekDone += getRTTGoalMsForRange(mondayThisWeek, weekEndThisWeek);
   const weekTotal = weekDone + liveMs;
 
   const block = document.getElementById('objectifsBlock');
   if (!block) return;
 
-  const dowToday = new Date().getDay();
-  const jourGoal = (objectifs.parJour && typeof objectifs.parJour[dowToday] !== 'undefined') ? objectifs.parJour[dowToday] : objectifs.jour;
+  const jourGoal = getDayGoal(new Date());
   const weekGoalAjuste = getWeekGoalAjuste();
 
-  checkGoalNotifications(dayTotal, jourGoal, weekTotal, weekGoalAjuste);
+  // Un jour de congé compté d'office n'est pas un objectif « atteint » : pas de notification.
+  checkGoalNotifications(workedToday > 0 ? dayTotal : 0, jourGoal, workedToday > 0 ? weekTotal : 0, weekGoalAjuste);
 
   function barHtml(done, goal, label) {
     const pct = goal > 0 ? Math.min(100, (done / goal) * 100) : 0;
@@ -456,8 +452,9 @@ function renderObjectifs() {
   renderMonthForecastCard();
   renderTaxThresholdBanner();
   updateAppBadge(dayTotal);
-  checkWeeklyLegalCap(weekTotal);
-  renderWeeklyCapBanner(weekTotal);
+  checkWeeklyLegalCap(weekWorked);
+  renderWeeklyCapBanner(weekWorked);
+  renderDailyCompliance();
 }
 
 // ── BADGE SUR L'ICÔNE DE L'APP ──
@@ -478,6 +475,22 @@ function updateAppBadge(dayTotalMs) {
   } catch (e) {}
 }
 
+// Temps net de la session en cours (0 si aucune).
+function getLiveSessionMs() {
+  if (state.status === 'idle' || !state.startTs) return 0;
+  const now = Date.now();
+  let pause = state.totalPauseMs;
+  if (state.status === 'paused' && state.pauseStart) pause += now - state.pauseStart;
+  return Math.max(0, now - state.startTs - pause);
+}
+
+// Objectif réel d'une journée : 0 un jour férié ou un congé non compté comme travail.
+function getDayGoal(date) {
+  const iso = toLocalISO(date);
+  if (!isDateOnRTT(iso) && (isDateOnConge(iso) || isDateHoliday(iso))) return 0;
+  return getGoalForDow(date.getDay());
+}
+
 function isDateOnConge(dateStr) {
   return state.conges.some(c => dateStr >= c.start && dateStr <= (c.end || c.start));
 }
@@ -493,10 +506,11 @@ function cpCountsAsWork() { return localStorage.getItem('orvia_cp_effectif') !==
 // la loi ne les assimile pas sauf convention, accord ou usage contraire).
 function feriesCountAsWork() { return localStorage.getItem('orvia_feries_effectif') === '1'; }
 function isDateOnRTT(dateStr) {
-  if (feriesCountAsWork() && isDateHoliday(dateStr)) return true;
+  // Un férié ne dépend que de son option, même s'il tombe pendant un RTT ou un CP.
+  if (isDateHoliday(dateStr)) return feriesCountAsWork();
   const cpOn = cpCountsAsWork();
   return state.conges.some(c => dateStr >= c.start && dateStr <= (c.end || c.start)
-    && (c.type === 'rtt' || (cpOn && c.type === 'cp' && !isDateHoliday(dateStr))));
+    && (c.type === 'rtt' || (cpOn && c.type === 'cp')));
 }
 
 function getGoalForDow(dow) {
@@ -504,9 +518,11 @@ function getGoalForDow(dow) {
 }
 
 function getRTTGoalMsForRange(startDate, endDateExclusive) {
+  // Comme dans l'historique : un congé à venir n'est compté qu'une fois le jour arrivé.
+  const today = toLocalISO(new Date());
   let total = 0;
   let cur = new Date(startDate);
-  while (cur < endDateExclusive) {
+  while (cur < endDateExclusive && toLocalISO(cur) <= today) {
     const dateStr = toLocalISO(cur);
     if (isDateOnRTT(dateStr)) total += getGoalForDow(cur.getDay());
     cur.setDate(cur.getDate() + 1);
@@ -560,10 +576,10 @@ function deleteSession(idx){
   if(_undoDeleteTimer){clearTimeout(_undoDeleteTimer);_undoDeleteTimer=null;if(window._undoConfirm){const f=window._undoConfirm;window._undoConfirm=null;f();}}
   _undoDeleteSession=state.sessions[idx];_undoDeleteIdx=idx;
   const _deletedSummary = _undoDeleteSession ? `${fmtTime(_undoDeleteSession.start)}-${fmtTime(_undoDeleteSession.end)} le ${new Date(_undoDeleteSession.start).toLocaleDateString('fr-FR')}` : '';
-  state.sessions.splice(idx,1);renderToday();renderHistory();
+  state.sessions.splice(idx,1);save();renderToday();renderHistory();
   showUndoToast('Session supprimee',()=>{
     if(_undoDeleteSession!==null){state.sessions.splice(_undoDeleteIdx,0,_undoDeleteSession); state.sessions.sort((a,b)=>a.start-b.start);_undoDeleteSession=null;save();renderToday();renderHistory();}
-  },()=>{_undoDeleteSession=null;save();logAuditEntry('session', 'suppression', _deletedSummary);});
+  },()=>{_undoDeleteSession=null;logAuditEntry('session', 'suppression', _deletedSummary);});
 }
 function showUndoToast(msg,onUndo,onConfirm){
   let t=document.getElementById('undoToast');
@@ -601,7 +617,7 @@ function getRecuperations() {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(r => r && typeof r.ms === 'number' && Number.isFinite(r.ms) && typeof r.date === 'string');
+    return parsed.filter(r => r && Number.isFinite(r.id) && typeof r.ms === 'number' && Number.isFinite(r.ms) && typeof r.date === 'string');
   } catch (e) {
     return [];
   }

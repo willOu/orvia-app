@@ -74,10 +74,11 @@ function addConge() {
     if (endFinal < startVal) return showToast('La date de fin doit être après le début');
     const unit = congeUnitFor(type);
     const days = computeCongeDays(startVal, endFinal, unit);
+    if (!days && !customCongeTypes.some(t => t.id === type)) return showToast('Aucun jour à poser : période fériée ou non travaillée');
     // check quota (les types personnalisés n'ont pas de notion de quota : illimités)
     const isCustomType = customCongeTypes.some(t => t.id === type);
     if (!isCustomType) {
-      const congeYear = Number(startVal.slice(0, 4));
+      const congeYear = congeYearOf(type, startVal);
       const taken = getCongesTakenForYear(type, congeYear);
       const quota = getEffectiveQuotaForYear(type, congeYear);
       if (taken + days > quota) {
@@ -211,8 +212,10 @@ function getCongeExpiryRisks() {
   if (daysLeft > cfg.warningDays || daysLeft < 0) return [];
 
   const risks = [];
+  const btp = getBTPConfig();
   cfg.types.forEach(t => {
-    const _yr = new Date().getFullYear();
+    if (t === 'cp' && btp.enabled && btp.alertEnabled) return; // couvert par l'alerte CIBTP (bonne échéance)
+    const _yr = congeYearOf(t, toLocalISO(new Date()));
     const quota = getEffectiveQuotaForYear(t, _yr);
     if (!quota || quota <= 0) return;
     const taken = getCongesTakenForYear(t, _yr);
@@ -324,7 +327,7 @@ function checkLowQuotaAlerts() {
   const canNotify = ('Notification' in window) && Notification.permission === 'granted';
 
   typesToCheck.forEach(t => {
-    const _yr = new Date().getFullYear();
+    const _yr = congeYearOf(t, toLocalISO(new Date()));
     const quota = getEffectiveQuotaForYear(t, _yr);
     if (!quota || quota <= 0) return;
     const taken = getCongesTakenForYear(t, _yr);
@@ -366,9 +369,19 @@ function getCongeTypeColor(type) {
 // Calcule, pour un type de congé et une année données, le nombre de jours
 // pris sur cette année précise (les quotas sont annuels : les congés pris
 // une année N ne doivent pas amputer le solde de l'année N+1).
+// En mode BTP, les CP se comptent du 1er mai au 30 avril (période de prise CIBTP),
+// et non par année civile : le solde ne repart donc pas à zéro le 1er janvier.
+function isBTPYear(type) { return type === 'cp' && getBTPConfig().enabled; }
+function congeYearOf(type, iso) {
+  return isBTPYear(type) ? getBTPPriseYear(new Date(iso + 'T00:00:00')) : Number(iso.slice(0, 4));
+}
+function congeYearLabel(type, year) {
+  return isBTPYear(type) ? `mai ${year} – avril ${year + 1}` : String(year);
+}
+
 function getCongesTakenForYear(type, year) {
   return state.conges
-    .filter(c => c.type === type && c.start.slice(0, 4) === String(year))
+    .filter(c => c.type === type && congeYearOf(type, c.start) === year)
     .reduce((a, c) => a + (c.days || 0), 0);
 }
 
@@ -568,7 +581,9 @@ function getBTPDeadlines(cfg) {
   cfg = cfg || getBTPConfig();
   const now = new Date();
   const year = now.getFullYear();
-  const cinquiemeDeadline = cfg.statut === 'ouvrier' ? `${year}-03-31` : `${year}-04-30`;
+  // Prochaine échéance à venir (l'année suivante si celle de cette année est passée).
+  const md = cfg.statut === 'ouvrier' ? '03-31' : '04-30';
+  const cinquiemeDeadline = toLocalISO(now) <= `${year}-${md}` ? `${year}-${md}` : `${year + 1}-${md}`;
   return {
     congePrincipalEnd: `${year}-10-31`,
     cinquiemeSemaineEnd: cinquiemeDeadline,
@@ -701,7 +716,7 @@ function renderBTPAlertPreview() {
   if (!el) return;
   const cfg = getBTPConfig();
   const deadlines = getBTPDeadlines(cfg);
-  const deadlineStr = new Date(deadlines.cinquiemeSemaineEnd + 'T00:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
+  const deadlineStr = new Date(deadlines.cinquiemeSemaineEnd + 'T00:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
   el.textContent = `Prochaine échéance de la 5e semaine : ${deadlineStr}. Tu seras averti ${cfg.alertWarningDays} jours avant si un solde de CP reste à prendre.`;
 }
 
@@ -778,7 +793,7 @@ function renderBTPSummaryCard() {
       <div style="font-size:12px;color:var(--muted);line-height:1.7;">
         ${ancLine}
         Jours de fractionnement acquis : <b style="color:var(--text);">${frac.bonusDays}</b> (${frac.relevantOutside}j de CP pris du 1er novembre au 30 avril, hors 5e semaine)${fracNote}<br>
-        5e semaine à prendre avant le <b style="color:var(--text);">${new Date(deadlines.cinquiemeSemaineEnd + 'T00:00:00').toLocaleDateString('fr-FR', { day: '2-digit', month: 'long' })}</b>
+        5e semaine à prendre avant le <b style="color:var(--text);">${new Date(deadlines.cinquiemeSemaineEnd + 'T00:00:00').toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' })}</b>
       </div>
     </div>`;
 }
@@ -858,7 +873,7 @@ function isDateInSchoolHoliday(dateStr) {
 function getUpcomingSchoolHolidays(count) {
   const cfg = getSchoolZoneConfig();
   if (!cfg.zone) return [];
-  const today = todayKey();
+  const today = toLocalISO(new Date());
   const periods = SCHOOL_HOLIDAYS[cfg.zone] || [];
   return periods.filter(p => p.end >= today).slice(0, count || 5);
 }
@@ -937,7 +952,6 @@ function renderCarryoverPreview() {
   const el = document.getElementById('carryoverPreview');
   if (!el) return;
   const cfg = getCarryoverConfig();
-  const thisYear = new Date().getFullYear();
   if (!cfg.enabled) {
     el.innerHTML = '<div style="font-size:12px;color:var(--muted);">Le report est désactivé : les quotas repartent à zéro chaque année.</div>';
     return;
@@ -945,8 +959,9 @@ function renderCarryoverPreview() {
   const rows = ['cp', 'rtt']
     .filter(t => cfg.caps[t] > 0)
     .map(t => {
+      const thisYear = congeYearOf(t, toLocalISO(new Date()));
       const carried = getCarryoverForYear(t, thisYear);
-      return `<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text);margin-bottom:4px;"><span>${getCongeTypeLabel(t)}</span><span style="font-weight:700;color:var(--accent);">+${carried}j reportés en ${thisYear}</span></div>`;
+      return `<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text);margin-bottom:4px;"><span>${getCongeTypeLabel(t)}</span><span style="font-weight:700;color:var(--accent);">+${carried}j reportés (${congeYearLabel(t, thisYear)})</span></div>`;
     }).join('');
   el.innerHTML = rows || '<div style="font-size:12px;color:var(--muted);">Aucun plafond de report configuré.</div>';
 }
@@ -968,7 +983,7 @@ function onCarryoverSettingsChange() {
 function renderConges() {
   const types = ['cp','rtt'];
   const colors = { cp:'#6c63ff', rtt:'#3ecf8e' };
-  const thisYear = new Date().getFullYear();
+  const todayIso = toLocalISO(new Date());
 
   renderBTPSummaryCard();
   renderBTP5eSemaineBanner();
@@ -976,6 +991,7 @@ function renderConges() {
 
   // Solde cards
   document.getElementById('soldeGrid').innerHTML = types.map(t => {
+    const thisYear = congeYearOf(t, todayIso);
     const carryover = getCarryoverForYear(t, thisYear);
     const quota = Number(state.quotas[t] || 0) + carryover;
     const taken = getCongesTakenForYear(t, thisYear);
@@ -989,7 +1005,7 @@ function renderConges() {
       <div class="sc-nums">
         <span class="sc-taken" style="color:${colors[t]}">${left}</span>
         <span class="sc-total">/ ${quota} j restants</span>
-      </div>
+      </div>${isBTPYear(t) ? `<div style="font-size:10px;color:var(--muted);margin:2px 0 4px">${congeYearLabel(t, thisYear)}</div>` : ''}
       <div class="sc-bar"><div class="sc-fill" style="width:${pct}%;background:${colors[t]}"></div></div>
     </div>`;
   }).join('');
@@ -1166,8 +1182,12 @@ function submitQuickAddConge() {
   const isCustomType = customCongeTypes.some(t => t.id === type);
   const unit = congeUnitFor(type);
   const days = computeCongeDays(dateStr, dateStr, unit);
+  if (!days && !isCustomType) {
+    if (errEl) { errEl.textContent = 'Jour férié ou non travaillé : aucun congé à poser.'; errEl.style.display = 'block'; }
+    return;
+  }
   if (!isCustomType) {
-    const congeYear = Number(dateStr.slice(0, 4));
+    const congeYear = congeYearOf(type, dateStr);
     const taken = getCongesTakenForYear(type, congeYear);
     const quota = getEffectiveQuotaForYear(type, congeYear);
     if (taken + days > quota) {

@@ -323,9 +323,10 @@ function openAboutSettings() {
   function onTauxHoraireChange() {
     const tauxEl = document.getElementById('tauxHoraireInput');
     const val = clampNumber(Number(tauxEl ? tauxEl.value : 0), 0, 1000, 0);
+    const oldTaux = remuneration.tauxHoraire;
     remuneration.tauxHoraire = val;
     saveRemuneration();
-    if (val > 0) recordCurrentTauxIfChanged(val);
+    if (val > 0) recordCurrentTauxIfChanged(val, oldTaux);
     renderToday();
     showToast('Taux horaire mis à jour');
   }
@@ -456,6 +457,7 @@ function openAboutSettings() {
   }
 
   const CHANGELOG = [
+    { version: '2.12.3', date: '2026-12-25', items: ['Appli laissée ouverte la nuit : la date et la journée se mettent à jour', 'Jour férié ou congé : plus d’objectif de 8 h ni de rappel « aucune session »', 'Session oubliée : la fenêtre ne revient plus et n’efface plus l’heure saisie', 'Mode BTP : le solde de CP suit la période mai–avril, il ne repart plus à zéro le 1er janvier', 'Congés comptés de la même façon partout (accueil, historique, bilan, statistiques, gains)', 'Historique des taux horaires enfin respecté dans les gains', 'Sauvegarde : les réglages (taux, mode BTP, récupérations…) sont inclus et restaurés', 'Numéros de semaine 2027 corrigés dans le PDF'] },
     { version: '2.12.2', date: '2026-11-22', items: ['Correctif : Retrait complet du code de synchronisation cloud (Supabase)'] },
     { version: '2.12.1', date: '2026-11-20', items: ['Correctif : Suppression de la synchronisation cloud et du compte Supabase (stockage local uniquement)'] },
     { version: '2.12.0', date: '2026-11-13', items: ['Nouveauté : Option jours fériés comptés comme travail effectif (désactivée par défaut)'] },
@@ -748,12 +750,12 @@ function setComparisonMode(mode) {
 
 function getMonthlyComparisonData() {
   const now = new Date();
-  const labels = [], values = [];
+  const labels = [], values = [], all = getHistorySessions();
   for (let i = 11; i >= 0; i--) {
     const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
     const start = d.getTime();
     const end = new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime();
-    const ms = state.sessions.filter(s => s.start >= start && s.start < end).reduce((a, s) => a + (s.net || 0), 0);
+    const ms = all.filter(s => s.start >= start && s.start < end).reduce((a, s) => a + (s.net || 0), 0);
     labels.push(d.toLocaleDateString('fr-FR', { month: 'short', year: '2-digit' }));
     values.push(ms / 3600000);
   }
@@ -763,13 +765,14 @@ function getMonthlyComparisonData() {
 function getYearlyComparisonData() {
   const now = new Date();
   const currentYear = now.getFullYear();
-  const years = [...new Set(state.sessions.map(s => new Date(s.start).getFullYear()))];
+  const all = getHistorySessions();
+  const years = [...new Set(all.map(s => new Date(s.start).getFullYear()))];
   const minYear = years.length ? Math.min(...years, currentYear) : currentYear;
   const labels = [], values = [];
   for (let y = minYear; y <= currentYear; y++) {
     const start = new Date(y, 0, 1).getTime();
     const end = new Date(y + 1, 0, 1).getTime();
-    const ms = state.sessions.filter(s => s.start >= start && s.start < end).reduce((a, s) => a + (s.net || 0), 0);
+    const ms = all.filter(s => s.start >= start && s.start < end).reduce((a, s) => a + (s.net || 0), 0);
     labels.push(String(y));
     values.push(ms / 3600000);
   }

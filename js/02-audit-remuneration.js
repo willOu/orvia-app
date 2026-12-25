@@ -179,18 +179,22 @@ function loadTauxHoraireHistory() {
   } catch (e) {}
 }
 
-// Retourne le taux horaire applicable à une date (YYYY-MM-DD) : le dernier
-// changement enregistré à une date <= dateStr, sinon le taux actuel des
-// réglages (compatibilité avec les sessions antérieures au 1er changement
-// et avec les comptes qui n'utilisent pas encore l'historique).
+// Retourne le taux horaire applicable à une date (AAAA-MM-JJ, ou JJ/MM/AAAA comme
+// dans les sessions) : le dernier changement enregistré à cette date ou avant.
+// Avant le tout premier changement connu : le plus ancien taux enregistré si
+// l'historique est à jour, sinon le taux actuel des réglages.
 function getTauxHoraireForDate(dateStr) {
   if (!tauxHoraireHistory.length) return remuneration.tauxHoraire;
+  const fr = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(dateStr || '');
+  const iso = fr ? `${fr[3]}-${fr[2]}-${fr[1]}` : dateStr;
   let applicable = null;
   for (const entry of tauxHoraireHistory) {
-    if (entry.date <= dateStr) applicable = entry;
+    if (entry.date <= iso) applicable = entry;
     else break;
   }
-  return applicable ? applicable.taux : remuneration.tauxHoraire;
+  if (applicable) return applicable.taux;
+  const last = tauxHoraireHistory[tauxHoraireHistory.length - 1];
+  return last.taux === remuneration.tauxHoraire ? tauxHoraireHistory[0].taux : remuneration.tauxHoraire;
 }
 
 function addTauxHoraireEntry(dateStr, taux, note) {
@@ -222,8 +226,13 @@ function deleteTauxHoraireEntry(id) {
 // Ajoute automatiquement une entrée d'historique datée d'aujourd'hui quand
 // l'utilisateur modifie le taux horaire courant dans les réglages, pour que
 // l'historique reste à jour sans action supplémentaire de sa part.
-function recordCurrentTauxIfChanged(newTaux) {
+function recordCurrentTauxIfChanged(newTaux, oldTaux) {
   const today = toLocalISO(new Date());
+  // Premier changement : on garde l'ancien taux pour les sessions déjà enregistrées.
+  if (!tauxHoraireHistory.length && oldTaux > 0 && oldTaux !== newTaux && state.sessions.length) {
+    const first = toLocalISO(new Date(Math.min(...state.sessions.map(s => s.start))));
+    if (first < today) addTauxHoraireEntry(first, oldTaux, 'Taux précédent');
+  }
   const lastEntry = tauxHoraireHistory[tauxHoraireHistory.length - 1];
   if (lastEntry && lastEntry.date === today) {
     lastEntry.taux = newTaux;
