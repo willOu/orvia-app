@@ -206,13 +206,15 @@ function buildBackupData() {
     if (clean.settings) setTimeout(() => window.location.reload(), 1200);
   }
 
+  function backupFileName(suffix) { return `orvia_sauvegarde${suffix ? '_' + suffix : ''}.json`; }
+
   function performBackupDownload(filenameSuffix) {
     const data = buildBackupData();
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `timetracker_backup${filenameSuffix ? '_' + filenameSuffix : ''}.json`;
+    a.download = backupFileName(filenameSuffix);
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -238,12 +240,12 @@ function renderBackupDueBanner() {
 }
 // Export du fichier : feuille de partage iOS (Fichiers, iCloud, AirDrop…) si disponible, sinon téléchargement.
 async function shareOrDownloadBackup(suffix) {
-  const name = `timetracker_backup${suffix ? '_' + suffix : ''}.json`;
+  const name = backupFileName(suffix);
   const data = JSON.stringify(buildBackupData(), null, 2);
   try {
     const file = new File([data], name, { type: 'application/json' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({ files: [file], title: 'Sauvegarde Orvia' });
+      await navigator.share({ files: [file] });
       return true;
     }
   } catch (e) {
@@ -254,14 +256,29 @@ async function shareOrDownloadBackup(suffix) {
 }
 
 
-  function exportBackup() {
-    performBackupDownload();
+  async function exportBackup() {
+    if (!(await shareOrDownloadBackup(toLocalISO(new Date())))) return;
     createVersionSnapshot('Export manuel');
-    setLastAutoBackupDate(toLocalISO(new Date()));
-    setPendingAutoBackupDate(null);
+    markBackupDone();
     renderBackupSettings();
     renderBackupDueBanner();
     showToast('Sauvegarde exportée');
+  }
+
+  // Empreinte des données importantes : sert à savoir si quelque chose a changé
+  // depuis la dernière sauvegarde (inutile de proposer deux fois le même fichier).
+  function backupSignature() {
+    const s = JSON.stringify([state.sessions, state.conges, state.quotas, objectifs, primesHistory, tauxHoraireHistory, customCongeTypes,
+      ['orvia_remuneration', 'orvia_recuperations', 'orvia_btp_config', 'orvia_session_templates'].map(k => localStorage.getItem(k))]);
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+    return s.length + '-' + h;
+  }
+
+  function markBackupDone() {
+    setLastAutoBackupDate(toLocalISO(new Date()));
+    setPendingAutoBackupDate(null);
+    localStorage.setItem('orvia_last_backup_sig', backupSignature());
   }
 
   const AUTO_BACKUP_WEEKDAYS = ['Dimanche','Lundi','Mardi','Mercredi','Jeudi','Vendredi','Samedi'];
@@ -269,13 +286,13 @@ async function shareOrDownloadBackup(suffix) {
   function getAutoBackupSettings() {
     try {
       const raw = localStorage.getItem('orvia_autobackup_settings');
-      if (!raw) return { enabled: true, weekday: 0 };
+      if (!raw) return { enabled: true, weekday: 0, freq: 'launch' };
       const parsed = JSON.parse(raw);
       const enabled = typeof parsed.enabled === 'boolean' ? parsed.enabled : true;
       const weekday = Number.isInteger(parsed.weekday) && parsed.weekday >= 0 && parsed.weekday <= 6 ? parsed.weekday : 0;
-      return { enabled, weekday };
+      return { enabled, weekday, freq: parsed.freq === 'weekly' ? 'weekly' : 'launch' };
     } catch (e) {
-      return { enabled: true, weekday: 0 };
+      return { enabled: true, weekday: 0, freq: 'launch' };
     }
   }
 
@@ -322,19 +339,71 @@ async function shareOrDownloadBackup(suffix) {
     // Copie locale immédiate (dans l'appli), le fichier exportable demande un tap.
     createVersionSnapshot('Sauvegarde automatique (locale)');
     renderBackupDueBanner();
-    orviaNotify('Sauvegarde de la semaine 💾', { body: 'Ouvre Orvia pour enregistrer ton fichier de sauvegarde.', tag: 'orvia-backup' });
+    if (settings.freq === 'weekly') orviaNotify('Sauvegarde de la semaine 💾', { body: 'Ouvre Orvia pour enregistrer ton fichier de sauvegarde.', tag: 'orvia-backup' });
   }
 
   async function confirmAutoBackup() {
-    const todayStr = getPendingAutoBackupDate() || toLocalISO(new Date());
-    const done = await shareOrDownloadBackup(todayStr);
-    if (!done) return;
+    const done = await shareOrDownloadBackup(toLocalISO(new Date()));
+    if (!done) return false;
     createVersionSnapshot('Sauvegarde automatique');
-    setLastAutoBackupDate(todayStr);
-    setPendingAutoBackupDate(null);
+    markBackupDone();
     renderBackupSettings();
     renderBackupDueBanner();
     showToast('💾 Sauvegarde effectuée');
+    return true;
+  }
+
+  // ── PROPOSITION DE SAUVEGARDE AU LANCEMENT ──
+  // iOS interdit à une appli web d'écrire seule dans iCloud Drive : il faut un toucher.
+  // À chaque lancement (ou retour après 30 min), on propose donc la sauvegarde,
+  // seulement si les données ont changé et une fois les autres fenêtres fermées.
+  let _launchBackupTimer = null;
+  function launchBackupNeeded() {
+    const st = getAutoBackupSettings();
+    if (!st.enabled || st.freq !== 'launch') return false;
+    if (!state.sessions.length && !state.conges.length) return false;
+    return localStorage.getItem('orvia_last_backup_sig') !== backupSignature();
+  }
+
+  function anyModalOpen() {
+    return !!document.getElementById('orvia-splash')
+      || [...document.querySelectorAll('.modal-overlay')].some(m => getComputedStyle(m).display !== 'none');
+  }
+
+  function scheduleLaunchBackup() {
+    clearInterval(_launchBackupTimer);
+    if (!launchBackupNeeded()) return;
+    const from = Date.now();
+    _launchBackupTimer = setInterval(() => {
+      // Laisse passer les autres fenêtres d'accueil (bilan, session oubliée) avant de s'afficher.
+      if (Date.now() - from < 2500 || anyModalOpen()) return;
+      clearInterval(_launchBackupTimer);
+      if (launchBackupNeeded()) openLaunchBackup();
+    }, 500);
+  }
+
+  function openLaunchBackup() {
+    const last = getLastAutoBackupDate();
+    const d = backupDaysSinceLast();
+    const when = !last || d === Infinity ? 'Aucune sauvegarde faite pour l\'instant.'
+      : d <= 0 ? 'Dernière sauvegarde : aujourd\'hui.' : `Dernière sauvegarde : il y a ${d} jour${d > 1 ? 's' : ''}.`;
+    document.getElementById('launchBackupInfo').textContent = 'Tes données ont changé. ' + when;
+    document.getElementById('launchBackupModal').style.display = 'flex';
+  }
+
+  function closeLaunchBackup() {
+    document.getElementById('launchBackupModal').style.display = 'none';
+  }
+
+  async function confirmLaunchBackup() {
+    if (await confirmAutoBackup()) closeLaunchBackup();
+  }
+
+  function setAutoBackupFreq(freq) {
+    const settings = getAutoBackupSettings();
+    settings.freq = freq === 'weekly' ? 'weekly' : 'launch';
+    saveAutoBackupSettings(settings);
+    renderBackupSettings();
   }
 
   function toggleAutoBackup(enabled) {
@@ -375,13 +444,20 @@ async function shareOrDownloadBackup(suffix) {
         </label>
       </div>
       <div class="settings-row">
+        <label>Proposer</label>
+        <select onchange="setAutoBackupFreq(this.value)" ${settings.enabled ? '' : 'disabled'}>
+          <option value="launch" ${settings.freq === 'launch' ? 'selected' : ''}>À chaque lancement</option>
+          <option value="weekly" ${settings.freq === 'weekly' ? 'selected' : ''}>Chaque semaine</option>
+        </select>
+      </div>
+      <div class="settings-row" style="${settings.freq === 'weekly' ? '' : 'display:none'}">
         <label>Jour de sauvegarde</label>
         <select onchange="setAutoBackupWeekday(Number(this.value))" ${settings.enabled ? '' : 'disabled'}>
           ${AUTO_BACKUP_WEEKDAYS.map((d, i) => `<option value="${i}" ${i === settings.weekday ? 'selected' : ''}>${d}</option>`).join('')}
         </select>
       </div>
       <div class="settings-summary" style="padding:8px 16px 12px;font-size:11px;">
-        ${lastDate ? 'Dernière sauvegarde auto : ' + lastDate : 'Aucune sauvegarde automatique effectuée encore'}
+        ${lastDate ? 'Dernière sauvegarde : ' + new Date(lastDate + 'T00:00:00').toLocaleDateString('fr-FR') : 'Aucune sauvegarde effectuée pour l\'instant'}${settings.freq === 'launch' ? '<br>Proposée au lancement seulement si tes données ont changé.' : ''}
       </div>
     `;
   }
@@ -676,6 +752,7 @@ checkTaxThresholdProximity();
   const params = new URLSearchParams(window.location.search);
   const action = params.get('action');
   if (!action) return;
+  window._quickLaunch = true; // ouverture par raccourci : pas de fenêtre de sauvegarde
   // Nettoie l'URL pour ne pas redéclencher l'action à un futur rechargement.
   history.replaceState(null, '', window.location.pathname);
   const nowLabel = () => new Date().toLocaleTimeString('fr-FR', {hour:'2-digit', minute:'2-digit'});
@@ -710,5 +787,13 @@ if (state.status !== 'idle') {
   document.getElementById('startTimeDisplay').textContent = fmtTime(state.startTs);
   document.getElementById('elapsedLabel').textContent = state.status === 'paused' ? 'En pause…' : 'En cours…';
 }
+
+if (!window._quickLaunch) scheduleLaunchBackup();
+let _hiddenAt = null;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { _hiddenAt = Date.now(); return; }
+  if (_hiddenAt && Date.now() - _hiddenAt > 30 * 60000) scheduleLaunchBackup();
+  _hiddenAt = null;
+});
 
 setTimeout(() => { maybeShowYesterdaySummary();     maybeShowWeeklyReport(); }, 400);

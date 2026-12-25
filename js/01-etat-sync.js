@@ -69,7 +69,7 @@ function maybeShowWeeklyReport() {
   document.body.appendChild(modal);
 }
 
-const APP_VERSION = '2.12.3';
+const APP_VERSION = '2.13.0';
 
 
 // ── STORAGE ──

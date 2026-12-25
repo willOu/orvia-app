@@ -1827,6 +1827,18 @@ window.addEventListener('load',()=>{const s=document.getElementById('orvia-splas
   </div>
 </div>
 
+<div class="modal-overlay" id="launchBackupModal" style="display:none;">
+  <div class="modal-box">
+    <div class="modal-title">💾 Sauvegarder sur iCloud Drive ?</div>
+    <div id="launchBackupInfo" style="font-size:13px;color:var(--muted);margin-bottom:10px;line-height:1.45;"></div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:14px;line-height:1.45;">Touche <strong>Sauvegarder</strong>, puis <strong>Enregistrer dans Fichiers</strong> et choisis <strong>iCloud Drive</strong>.</div>
+    <div class="modal-actions">
+      <button class="modal-btn-cancel" onclick="closeLaunchBackup()">Plus tard</button>
+      <button class="modal-btn-save" onclick="confirmLaunchBackup()">Sauvegarder</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="customTypeModal" style="display:none">
   <div class="modal-box">
     <div class="modal-title" id="customTypeModalTitle">Nouveau type de congé</div>
@@ -2009,13 +2021,13 @@ window.addEventListener('load',()=>{const s=document.getElementById('orvia-splas
   <div class="settings-card" style="margin-bottom:10px;">
     <div class="settings-row" style="cursor:pointer;" onclick="exportBackup()">
       <label style="font-weight:800;color:var(--accent);">⬇ Exporter la sauvegarde</label>
-      <div class="settings-summary">Télécharge un fichier .json avec sessions et congés</div>
+      <div class="settings-summary">Fichier à ranger dans iCloud Drive : sessions, congés et réglages</div>
     </div>
   </div>
   <div class="settings-card" style="margin-bottom:10px;">
     <div class="settings-row" style="cursor:pointer;" onclick="document.getElementById('importFileInput').click()">
       <label style="font-weight:800;color:var(--accent);">⬆ Importer une sauvegarde</label>
-      <div class="settings-summary">Restaure sessions et congés depuis un .json</div>
+      <div class="settings-summary">Restaure tout depuis un fichier de sauvegarde (iCloud Drive…)</div>
     </div>
     <input type="file" id="importFileInput" accept=".json" style="display:none" onchange="importBackup(event)">
   </div>

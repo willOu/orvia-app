@@ -457,6 +457,7 @@ function openAboutSettings() {
   }
 
   const CHANGELOG = [
+    { version: '2.13.0', date: '2026-12-25', items: ['Nouveauté : Sauvegarde iCloud Drive proposée à chaque lancement si les données ont changé'] },
     { version: '2.12.3', date: '2026-12-25', items: ['Appli laissée ouverte la nuit : la date et la journée se mettent à jour', 'Jour férié ou congé : plus d’objectif de 8 h ni de rappel « aucune session »', 'Session oubliée : la fenêtre ne revient plus et n’efface plus l’heure saisie', 'Mode BTP : le solde de CP suit la période mai–avril, il ne repart plus à zéro le 1er janvier', 'Congés comptés de la même façon partout (accueil, historique, bilan, statistiques, gains)', 'Historique des taux horaires enfin respecté dans les gains', 'Sauvegarde : les réglages (taux, mode BTP, récupérations…) sont inclus et restaurés', 'Numéros de semaine 2027 corrigés dans le PDF'] },
     { version: '2.12.2', date: '2026-11-22', items: ['Correctif : Retrait complet du code de synchronisation cloud (Supabase)'] },
     { version: '2.12.1', date: '2026-11-20', items: ['Correctif : Suppression de la synchronisation cloud et du compte Supabase (stockage local uniquement)'] },
